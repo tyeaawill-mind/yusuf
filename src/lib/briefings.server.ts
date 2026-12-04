@@ -26,6 +26,7 @@ interface SearchHit {
     "twitter:image"?: string;
     sourceURL?: string;
     publishedTime?: string;
+    [key: string]: unknown;
   };
 }
 
@@ -81,9 +82,43 @@ function isHttpUrl(v: string | undefined | null): v is string {
   try { const u = new URL(v); return u.protocol === "https:" || u.protocol === "http:"; } catch { return false; }
 }
 
+function imageFromMetadata(metadata: SearchHit["metadata"]): string | null {
+  const candidates = [metadata?.ogImage, metadata?.["og:image"], metadata?.["twitter:image"]];
+  return candidates.find((candidate): candidate is string => typeof candidate === "string" && isHttpUrl(candidate)) ?? null;
+}
+
+async function scrapeOriginalImage(url: string): Promise<string | null> {
+  const key = process.env.FIRECRAWL_API_KEY;
+  if (!key) throw new Error("FIRECRAWL_API_KEY not configured");
+
+  const response = await fetch(`${FIRECRAWL_BASE}/scrape`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ url, formats: ["markdown"], onlyMainContent: true }),
+  });
+  if (!response.ok) {
+    const details = await response.text().catch(() => "");
+    throw new Error(`Firecrawl scrape failed [${response.status}]: ${details.slice(0, 200)}`);
+  }
+
+  const payload = await response.json() as { data?: { metadata?: SearchHit["metadata"] } };
+  return imageFromMetadata(payload.data?.metadata);
+}
+
 // Headline subject = text before the em dash (person + designation).
 function subjectOf(headline: string): string {
   return headline.split(/\s[—–-]\s/)[0] ?? headline;
+}
+
+function caseStage(value: string): string | null {
+  const text = value.toLocaleLowerCase("bn-BD");
+  if (/(?:রায়|রায়|দণ্ডিত|সাজা|convicted|sentenced|judgment|judgement)/u.test(text)) return "judgment";
+  if (/(?:চার্জশিট|অভিযোগপত্র|মামলা\s+দায়ের|মামলা\s+দায়ের|chargesheet|charge\s+sheet|case\s+filed)/u.test(text)) return "formal_case";
+  if (/(?:গ্রেপ্তার|গ্রেফতার|আটক|রিমান্ড|arrested|arrest|remand)/u.test(text)) return "arrest_or_remand";
+  if (/(?:জব্দ|ক্রোক|সম্পদ\s+ফ্রিজ|seized|frozen|asset\s+freeze)/u.test(text)) return "asset_action";
+  if (/(?:তদন্ত|অনুসন্ধান|inquiry|investigation|probe)/u.test(text)) return "investigation";
+  if (/(?:অভিযোগ|accusation|accused|allegation)/u.test(text)) return "allegation";
+  return null;
 }
 
 export function isDuplicateTopic(
@@ -98,6 +133,10 @@ export function isDuplicateTopic(
     const ok = tokens(o.topic_key ?? "");
     const otherHeadline = tokens(o.headline);
     const otherCombined = new Set([...ok, ...otherHeadline]);
+    const candidateStage = caseStage(`${item.topic_key} ${item.headline}`);
+    const otherStage = caseStage(`${o.topic_key ?? ""} ${o.headline}`);
+    // A changed formal case stage is a material update, not a repeat story.
+    if (candidateStage && otherStage && candidateStage !== otherStage) return false;
     if (similarity(k, ok) >= 0.6) return true;
     if (similarity(h, otherHeadline) >= 0.55) return true;
     // Backstop against different topic keys for the same named event and amount.
@@ -239,7 +278,9 @@ export async function generateBriefingItems(prefs: Prefs): Promise<{ intro: stri
   const corpus = hits
     .map((h, i) => {
       const md = (h.markdown || h.description || "").slice(0, 1800);
-      const img = h.metadata?.ogImage ? `IMAGE: ${h.metadata.ogImage}` : "";
+      const img = imageFromMetadata(h.metadata)
+        ? `IMAGE: ${imageFromMetadata(h.metadata)}`
+        : "IMAGE: not present in search metadata; original-page metadata will be checked";
       const published = h.metadata?.publishedTime ? `PUBLISHED: ${h.metadata.publishedTime}` : "";
       return `### Article ${i + 1}\nURL: ${h.url}\nTITLE: ${h.title ?? ""}\n${published}\n${img}\nCONTENT:\n${md}`;
     })
@@ -254,6 +295,7 @@ export async function generateBriefingItems(prefs: Prefs): Promise<{ intro: stri
 
 STRICT EDITORIAL RULES — violating any of these means DROP the item, do not soften it:
 1. Every item MUST name a specific individual (full name, or name + role/designation). No "an official", "a businessman", "sources say". If the article doesn't name a person, drop it.
+1a. The alleged act, investigation, organization, or affected assets must be substantively tied to Bangladesh; drop foreign-only cases merely covered by Bangladeshi outlets.
 2. Every item MUST contain at least TWO of these concrete facts, drawn from the article (never invented):
    - Amount of money involved (Tk / crore / lakh / USD).
    - Specific allegation (embezzlement, bribe, laundering, tender rigging, tax evasion, smuggling, illegal wealth, undisclosed assets, plot/flat/land/vehicle).
@@ -271,11 +313,11 @@ STRICT EDITORIAL RULES — violating any of these means DROP the item, do not so
 6. ORDER: latest news FIRST by published_at, strict reverse-chronological. Never re-rank by importance.
 7. Cap at ${prefs.max_items} items. Write every headline, the intro, and all five summary sentences in Bengali. Headline format: "পূর্ণ নাম (পদবি) — নির্দিষ্ট অভিযোগ + অর্থের পরিমাণ".
 8. If after filtering you have ZERO qualifying items, return an empty items array and say so in intro. Do NOT pad with weak items.
-9. Always include the exact original article URL. Every returned item MUST have a relevant image from that same article's IMAGE field; if no appropriate article image is available, drop the item. Never invent or substitute an image, fact, number, URL, or case status.
+9. Always include the exact original article URL. Use that article's IMAGE field when present. If search metadata has no image, set image_url to null; the application checks the original article page and drops the item if it still has no relevant image. Never invent or substitute an image, fact, number, URL, or case status.
 10. Give each returned topic a topic_key: a short lowercase Bengali semantic fingerprint combining the central person, underlying incident/allegation, location or institution, and material case stage. Articles in the same semantic cluster MUST have the same topic_key and only one may be returned.
 Output STRICT JSON only.`;
 
-  const userMsg = `Articles found today:\n\n${corpus}\n\nReturn JSON of shape:\n{\n  "intro": "আজকের ব্রিফিং সম্পর্কে ১টি সংক্ষিপ্ত বাংলা বাক্য",\n  "items": [\n    { "topic_key": "ব্যক্তি ঘটনা প্রতিষ্ঠান মামলার-ধাপ", "headline": "পূর্ণ নাম (পদবি) — অভিযোগ + অর্থের পরিমাণ", "summary": "ঠিক পাঁচটি বাংলা বাক্য, প্রতিটি বাংলা দাঁড়ি দিয়ে শেষ।", "url": "মূল কনটেন্টের সঠিক URL", "image_url": "একই নিবন্ধের IMAGE URL", "source": "domain.com", "published_at": "ISO-8601 if known, else null" }\n  ]\n}\nBefore writing, cluster the entire corpus by underlying topic and select only one article from each semantic cluster. Order the surviving unique topics by published_at DESC. Drop any article that lacks a named person, two concrete facts, an appropriate original article image, or enough verified content for exactly five Bengali sentences. Better to return fewer items than repeat or weaken a topic.`;
+  const userMsg = `Articles found today:\n\n${corpus}\n\nReturn JSON of shape:\n{\n  "intro": "আজকের ব্রিফিং সম্পর্কে ১টি সংক্ষিপ্ত বাংলা বাক্য",\n  "items": [\n    { "topic_key": "ব্যক্তি ঘটনা প্রতিষ্ঠান মামলার-ধাপ", "headline": "পূর্ণ নাম (পদবি) — অভিযোগ + অর্থের পরিমাণ", "summary": "ঠিক পাঁচটি বাংলা বাক্য, প্রতিটি বাংলা দাঁড়ি দিয়ে শেষ।", "url": "মূল কনটেন্টের সঠিক URL", "image_url": "একই নিবন্ধের IMAGE URL or null if absent", "source": "domain.com", "published_at": "ISO-8601 if known, else null" }\n  ]\n}\nBefore writing, cluster the entire corpus by underlying topic and select only one article from each semantic cluster. Order the surviving unique topics by published_at DESC. Drop any article that lacks a named person, two concrete facts, enough verified content for exactly five Bengali sentences. Better to return fewer items than repeat or weaken a topic.`;
 
 
   const { text } = await generateText({
@@ -292,7 +334,7 @@ Output STRICT JSON only.`;
     headline: z.string(),
     summary: z.string(),
     url: z.string().url(),
-    image_url: z.string().url(),
+    image_url: z.string().url().nullable().optional(),
     source: z.string().nullable().optional(),
     published_at: z.string().nullable().optional(),
   });
@@ -317,11 +359,16 @@ Output STRICT JSON only.`;
   for (const item of parsed.items) {
     const sourceHit = sourceByUrl.get(canonicalUrl(item.url));
     const topicKey = item.topic_key.trim().toLocaleLowerCase("bn-BD").replace(/\s+/g, " ");
-    const originalImage = sourceHit?.metadata?.ogImage ??
-      sourceHit?.metadata?.["og:image"] ??
-      sourceHit?.metadata?.["twitter:image"];
-
     if (!sourceHit) { reject("unknown_url"); continue; }
+    let originalImage = imageFromMetadata(sourceHit.metadata);
+    if (!originalImage) {
+      try {
+        originalImage = await scrapeOriginalImage(sourceHit.url);
+        if (originalImage) sourceHit.metadata = { ...sourceHit.metadata, ogImage: originalImage };
+      } catch (error) {
+        console.warn("Original article image lookup failed", { url: sourceHit.url, error });
+      }
+    }
     if (!isHttpUrl(originalImage)) { reject("no_image"); continue; }
     if (!isExactlyFiveBengaliSentences(item.summary)) { reject("not_five_bn"); continue; }
     const candidate = { topic_key: topicKey, headline: item.headline };

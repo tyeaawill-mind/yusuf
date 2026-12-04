@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isExactlyFiveBengaliSentences } from "@/lib/briefings.server";
+import { isDuplicateTopic, isExactlyFiveBengaliSentences } from "@/lib/briefings.server";
 
 describe("isExactlyFiveBengaliSentences", () => {
   const fiveSentenceSummary = [
