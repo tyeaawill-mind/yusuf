@@ -12,4 +12,5 @@
 - [x] Add the requested Bangladesh news and civic sources to the existing briefing list.
 - [x] Research international sources covering Bangladesh corruption and add verified domains.
 - [ ] Preserve generated briefing stories when scheduled email delivery fails; restore missing original article photos and manual-run deduplication.
-- [ ] Clarify whether “subscription” means creating an account or paid membership; build a dynamic, interactive user-profile flow after the choice and data fields are supplied.
+- [x] Clarify that “subscription” means account signup, not paid membership.
+- [ ] Build a dynamic, interactive user-profile flow after the owner supplies the information fields to collect.
