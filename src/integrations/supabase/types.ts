@@ -316,6 +316,40 @@ export type Database = {
         }
         Relationships: []
       }
+      motivation_profiles: {
+        Row: {
+          answers: NonNullable<Json>
+          consent: boolean
+          created_at: string
+          id: string
+          primary_driver: string | null
+          scores: NonNullable<Json>
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          answers?: NonNullable<Json>
+          consent?: boolean
+          created_at?: string
+          id?: string
+          primary_driver?: string | null
+          scores?: NonNullable<Json>
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          answers?: NonNullable<Json>
+          consent?: boolean
+          created_at?: string
+          id?: string
+          primary_driver?: string | null
+          scores?: NonNullable<Json>
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       profiles: {
         Row: {
           assistant_name: string | null
